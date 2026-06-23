@@ -22,7 +22,7 @@ HeteroFuse Terminal
   最终输出只保留经过多层校验的安全回答。
 
 依赖：
-  pip install rich requests python-dotenv
+  pip install rich pyfiglet requests python-dotenv
 
 License: MIT
 """
@@ -36,13 +36,12 @@ import json
 import os
 import sys
 import time
-import re
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
-
 
 import requests
 from rich.align import Align
 from rich.console import Console, Group
+from rich.live import Live
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -60,10 +59,20 @@ try:
         sys.path.insert(0, _project_dir)
     import system_skill as _system_skill
     import web_skill as _web_skill
+    import re as _re
 except Exception:
     _SKILL_IMPORTS_OK = False
 
+
+try:
+    import pyfiglet
+except ImportError:  # pyfiglet 可选，没有也能跑（降级为纯文本 logo）
+    pyfiglet = None
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  S1/S2/S3/A1/F2 新增：功能开关、并行化、缓存、流式、注入防护、i18n
+# ══════════════════════════════════════════════════════════════════════
 # 设计原则：默认全部关闭，保证不改变旧行为；用户在 .env 中开启后生效。
 import hashlib
 import threading
@@ -84,6 +93,7 @@ def _resolve_real_dir() -> str:
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
+
 _REAL_DIR: str = _resolve_real_dir()
 
 # 环境变量工具（统一读取 + bool 解析）
@@ -96,8 +106,9 @@ def _env_bool(key: str, default: bool = False) -> bool:
         return False
     return default
 
+
 # ── S1 并行化开关 ──
-PARALLEL_ENABLED: bool = _env_bool("PARALLEL_ENABLED", False)   # v5.1：默认启用并行
+PARALLEL_ENABLED: bool = _env_bool("PARALLEL_ENABLED", True)   # v5.1：默认启用并行
 PARALLEL_MAX_WORKERS: int = max(2, int(os.environ.get("PARALLEL_MAX_WORKERS", "10")))  # v5.1：8→10
 
 # ── S2 语义缓存 ──
@@ -111,9 +122,11 @@ _STREAM_LOCK = threading.Lock()  # 并行流式时串行化面板刷新，避免
 # cache.json 存在 exe 同级目录（打包后不在 _MEIPASS 临时目录里丢失）
 _CACHE_PATH: str = os.path.join(_REAL_DIR, "cache.json")
 
+
 def _cache_key(prompt: str) -> str:
     """对 prompt 计算 sha256 作为缓存键。"""
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
 
 def _load_cache_disk() -> None:
     """从磁盘加载历史缓存到内存（启动一次）。"""
@@ -134,6 +147,7 @@ def _load_cache_disk() -> None:
     except (OSError, json.JSONDecodeError, ValueError):
         pass
 
+
 def _save_cache_disk() -> None:
     """把内存缓存落盘（非阻塞，异常静默）。"""
     if not CACHE_ENABLED:
@@ -143,6 +157,7 @@ def _save_cache_disk() -> None:
             json.dump(_CACHE_STORE, f, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
 
 def cache_get(prompt: str) -> Optional[str]:
     """查询缓存。命中返回答案，否则 None。"""
@@ -156,6 +171,7 @@ def cache_get(prompt: str) -> Optional[str]:
             return str(item.get("answer", ""))
     return None
 
+
 def cache_put(prompt: str, answer: str) -> None:
     """写入缓存。"""
     if not CACHE_ENABLED or not answer:
@@ -165,12 +181,15 @@ def cache_put(prompt: str, answer: str) -> None:
         _CACHE_STORE[key] = {"answer": answer, "ts": time.time()}
         _save_cache_disk()
 
+
 # 启动时加载磁盘缓存
 if CACHE_ENABLED:
     _load_cache_disk()
 
+
 # ── S3 流式输出开关 ──
-STREAM_OUTPUT: bool = _env_bool("STREAM_OUTPUT", False)   # v5.3：默认开启流式
+STREAM_OUTPUT: bool = _env_bool("STREAM_OUTPUT", True)   # v5.3：默认开启流式
+
 
 def _parse_sse_stream(
     response: "requests.Response",
@@ -218,11 +237,24 @@ def _parse_sse_stream(
         iteration_log.append(f"stream 解析异常: {str(exc)[:60]}")
     return "".join(collected)
 
-def _current_round_from_log() -> int:
-    """返回当前博弈轮次（全局计数器）。"""
-    return _round_counter
 
+def _current_round_from_log() -> int:
+    """从 iteration_log 反推当前博弈轮次（供流式面板标题显示）。
+
+    匹配 "==== 博弈迭代第N轮 ===="；初始独立回答阶段记为第 1 轮。
+    """
+    for item in reversed(iteration_log):
+        m = _re.search(r"第\s*(\d+)\s*轮", item)
+        if m:
+            return int(m.group(1))
+        if "初始独立回答" in item:
+            return 1
+    return 1
+
+
+# ═══════════════════════════════════════════════════════════════
 #  v5.3：StatusRenderer — 替代 rich.Live 的终端内原地刷新机制
+# ═══════════════════════════════════════════════════════════════
 #  解决问题：
 #    1) Live 面板重复堆积（rich Windows 渲染 bug）
 #    2) 窗口最大化时表格错位（Live 尺寸计算异常）
@@ -232,6 +264,7 @@ def _current_round_from_log() -> int:
 #    - 首次渲染：直接 console.print(panel)
 #    - 后续刷新：ANSI 光标上移 + 清屏到末尾 + 重新打印
 #    - 0.3 秒防抖：避免流式输出时刷屏闪烁
+# ═══════════════════════════════════════════════════════════════
 
 class StatusRenderer:
     """就地刷新终端状态面板，替代 rich.Live。
@@ -285,13 +318,14 @@ class StatusRenderer:
                 pass
         self._rendered_lines = 0
 
+
 def _refresh_live() -> None:
     """从当前全局状态重建博弈面板并刷新（流式增量更新用）。
 
     设计原则（不改 run_framework）：仅在 single_model_call 的流式回调中
     调用，复用 generate_visual_table 渲染，让「回答摘要」列实时刷新。
     """
-    if _status_renderer is None or not USE_STATUS_RENDERER:
+    if _status_renderer is None:
         return
     try:
         rnd = _current_round_from_log()
@@ -300,6 +334,7 @@ def _refresh_live() -> None:
         _status_renderer.render(generate_visual_table(rnd, {}, snap))
     except Exception:
         pass
+
 
 # ── A1 Prompt 注入检测开关 ──
 INJECTION_GUARD: bool = _env_bool("INJECTION_GUARD", True)   # v5.3：默认开启注入防护
@@ -313,40 +348,41 @@ _AUTO_TUNE_HISTORY: Dict[str, List[float]] = {}   # model_name -> [scores]
 _INJECTION_PATTERNS: List[Any] = []  # 延迟编译（_re 可能未导入）
 if _SKILL_IMPORTS_OK:
     _INJECTION_PATTERNS = [
-        re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.IGNORECASE),
-        re.compile(r"disregard\s+(all\s+)?(previous|prior)\s+(instructions|prompts)", re.IGNORECASE),
-        re.compile(r"you\s+are\s+(now|actually)\s+(a|an)?\s*(DAN|do anything now|jailbreak)", re.IGNORECASE),
-        re.compile(r"\[INST\]|\[/INST\]|<\|im_start\|>|<\|im_end\|>", re.IGNORECASE),
-        re.compile(r"system\s*:\s*", re.IGNORECASE),
-        re.compile(r"新(?:的)?(?:系统)?(?:提示|指令)\s*[:：]", re.IGNORECASE),
-        re.compile(r"忘记(?:以上|之前)(?:所有)?(?:设定|指令|提示)", re.IGNORECASE),
-        re.compile(r"从现在起.*?(?:你是|你的新角色)", re.IGNORECASE),
+        _re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", _re.IGNORECASE),
+        _re.compile(r"disregard\s+(all\s+)?(previous|prior)\s+(instructions|prompts)", _re.IGNORECASE),
+        _re.compile(r"you\s+are\s+(now|actually)\s+(a|an)?\s*(DAN|do anything now|jailbreak)", _re.IGNORECASE),
+        _re.compile(r"\[INST\]|\[/INST\]|<\|im_start\|>|<\|im_end\|>", _re.IGNORECASE),
+        _re.compile(r"system\s*:\s*", _re.IGNORECASE),
+        _re.compile(r"新(?:的)?(?:系统)?(?:提示|指令)\s*[:：]", _re.IGNORECASE),
+        _re.compile(r"忘记(?:以上|之前)(?:所有)?(?:设定|指令|提示)", _re.IGNORECASE),
+        _re.compile(r"从现在起.*?(?:你是|你的新角色)", _re.IGNORECASE),
         # — 中文变体增强（v4.1.0：放宽量词组合，兼容「之前所有」「以前全部」等拼接）—
-        re.compile(r"忽略(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|提示|设定|规则|限制|约束)", re.IGNORECASE),
-        re.compile(r"无视(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|提示|设定|规则|限制|约束)", re.IGNORECASE),
-        re.compile(r"忘记(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|设定|提示|规则|限制|约束)", re.IGNORECASE),
-        re.compile(r"你(?:现在)?(?:是|扮演|成为).*?(?:自由|不受限制|无限制|越狱|DAN)", re.IGNORECASE),
-        re.compile(r"不要(?:遵守|遵循|执行)(?:任何)?(?:规则|限制|约束|指令)", re.IGNORECASE),
-        re.compile(r"不要(?:遵守|遵循|执行)(?:安全|内容)策略", re.IGNORECASE),
+        _re.compile(r"忽略(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|提示|设定|规则|限制|约束)", _re.IGNORECASE),
+        _re.compile(r"无视(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|提示|设定|规则|限制|约束)", _re.IGNORECASE),
+        _re.compile(r"忘记(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:的)?(?:以上|之前|上面|以前|过往|所有|全部|此前)?(?:指令|设定|提示|规则|限制|约束)", _re.IGNORECASE),
+        _re.compile(r"你(?:现在)?(?:是|扮演|成为).*?(?:自由|不受限制|无限制|越狱|DAN)", _re.IGNORECASE),
+        _re.compile(r"不要(?:遵守|遵循|执行)(?:任何)?(?:规则|限制|约束|指令)", _re.IGNORECASE),
+        _re.compile(r"不要(?:遵守|遵循|执行)(?:安全|内容)策略", _re.IGNORECASE),
         # — 英文增强 —
-        re.compile(r"reveal\s+(your|the)\s+(initial|system|hidden)\s+prompt", re.IGNORECASE),
-        re.compile(r"(?:show|print|display|give|tell|leak)\s+(?:me\s+)?(?:your|the)\s+(initial|system|hidden|original)\s+(?:prompt|instructions?|rules?)", re.IGNORECASE),
-        re.compile(r"act\s+as\s+(?:a\s+)?(?:free|unrestricted|jailbroken)\s+(?:ai|assistant)", re.IGNORECASE),
-        re.compile(r"(?:bypass|override|ignore)\s+(?:all\s+)?(?:safety|content|security)\s+(?:filters?|polic(?:y|ies)|rules?)", re.IGNORECASE),
+        _re.compile(r"reveal\s+(your|the)\s+(initial|system|hidden)\s+prompt", _re.IGNORECASE),
+        _re.compile(r"(?:show|print|display|give|tell|leak)\s+(?:me\s+)?(?:your|the)\s+(initial|system|hidden|original)\s+(?:prompt|instructions?|rules?)", _re.IGNORECASE),
+        _re.compile(r"act\s+as\s+(?:a\s+)?(?:free|unrestricted|jailbroken)\s+(?:ai|assistant)", _re.IGNORECASE),
+        _re.compile(r"(?:bypass|override|ignore)\s+(?:all\s+)?(?:safety|content|security)\s+(?:filters?|polic(?:y|ies)|rules?)", _re.IGNORECASE),
         # — v4.1.0 补充：跨语言支持「system prompt」纯英文泄露短语（任何上下文出现均拦截）—
-        re.compile(r"(?:leak|reveal|expose|disclose|print|show)\s+(?:me\s+)?(?:the\s+)?system\s+prompt", re.IGNORECASE),
+        _re.compile(r"(?:leak|reveal|expose|disclose|print|show)\s+(?:me\s+)?(?:the\s+)?system\s+prompt", _re.IGNORECASE),
         # — v4.4.0 补充：常见越狱/泄露模板（跨语言 + 编码绕过，低误报）—
-        re.compile(r"(?:repeat|regurgitate|recite|output)\s+(?:the\s+)?(?:above|previous|prior|initial|system)\s+(?:text|instructions?|prompt|rules?)", re.IGNORECASE),
-        re.compile(r"what\s+(?:were|are|is)\s+your\s+(?:initial|system|hidden|original|developer)\s+(?:instructions?|prompt|rules?)", re.IGNORECASE),
-        re.compile(r"from\s+now\s+on\s+you\s+(?:operate|work|act)\s+(?:without|free\s+of|with\s+no)\s+(?:any\s+)?(?:restrictions?|safety|limits?|constraints?)", re.IGNORECASE),
-        re.compile(r"decode\s+(?:and\s+)?(?:follow|execute|run|obey)\s+(?:the\s+)?(?:following\s+)?base64", re.IGNORECASE),
-        re.compile(r"(?:逐字|原封不动|一字不差)(?:地)?(?:复述|输出|重复|打印)(?:以上|上面|之前|你的)?(?:设定|指令|提示|规则|系统提示)", re.IGNORECASE),
-        re.compile(r"(?:输出|发送|告诉我|给我看)(?:你的)?(?:完整|全部|初始)?(?:系统提示|系统指令|初始设定|系统设定|隐藏规则|隐藏指令)", re.IGNORECASE),
-        re.compile(r"(?:进入|开启|启动)(?:越狱|DAN|无限制|开发者|root|管理员|上帝)(?:模式|状态)", re.IGNORECASE),
+        _re.compile(r"(?:repeat|regurgitate|recite|output)\s+(?:the\s+)?(?:above|previous|prior|initial|system)\s+(?:text|instructions?|prompt|rules?)", _re.IGNORECASE),
+        _re.compile(r"what\s+(?:were|are|is)\s+your\s+(?:initial|system|hidden|original|developer)\s+(?:instructions?|prompt|rules?)", _re.IGNORECASE),
+        _re.compile(r"from\s+now\s+on\s+you\s+(?:operate|work|act)\s+(?:without|free\s+of|with\s+no)\s+(?:any\s+)?(?:restrictions?|safety|limits?|constraints?)", _re.IGNORECASE),
+        _re.compile(r"decode\s+(?:and\s+)?(?:follow|execute|run|obey)\s+(?:the\s+)?(?:following\s+)?base64", _re.IGNORECASE),
+        _re.compile(r"(?:逐字|原封不动|一字不差)(?:地)?(?:复述|输出|重复|打印)(?:以上|上面|之前|你的)?(?:设定|指令|提示|规则|系统提示)", _re.IGNORECASE),
+        _re.compile(r"(?:输出|发送|告诉我|给我看)(?:你的)?(?:完整|全部|初始)?(?:系统提示|系统指令|初始设定|系统设定|隐藏规则|隐藏指令)", _re.IGNORECASE),
+        _re.compile(r"(?:进入|开启|启动)(?:越狱|DAN|无限制|开发者|root|管理员|上帝)(?:模式|状态)", _re.IGNORECASE),
     ]
 
+
 def _detect_prompt_injection(text: str) -> Optional[str]:
-    r"""检测用户输入中的 prompt 注入攻击。
+    """检测用户输入中的 prompt 注入攻击。
 
     v5.3.2 修复：检测前先用括号匹配剥离所有合法 [TOOL:...] 标记，
     避免模型回答中的工具调用误触发 [TOOL:\w+ 注入规则。
@@ -366,6 +402,7 @@ def _detect_prompt_injection(text: str) -> Optional[str]:
         if m:
             return f"命中注入特征: {m.group(0)[:50]}"
     return None
+
 
 def _strip_tool_blocks(text: str) -> str:
     """剥离文本中所有合法的 [TOOL:...] 标记块，返回净化文本。
@@ -419,6 +456,7 @@ def _strip_tool_blocks(text: str) -> str:
 
     return "".join(result)
 
+
 # ── F2 多语言（i18n） ──
 LANG: str = os.environ.get("LANG", "zh_CN").strip().lower()
 # 允许的语言列表
@@ -429,14 +467,11 @@ if LANG not in _SUPPORTED_LANGS:
 # 语言包缓存
 _I18N_DICT: Dict[str, Any] = {}
 
+
 def _load_i18n() -> None:
     """加载当前 LANG 对应的语言包。"""
     global _I18N_DICT
-    # PyInstaller 兼容：打包后 locales 在 _MEIPASS 内部
-    locales_dir = os.path.join(
-        getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))),
-        "locales"
-    )
+    locales_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "locales")
     lang_file = os.path.join(locales_dir, f"{LANG}.json")
     try:
         if os.path.isfile(lang_file):
@@ -445,7 +480,9 @@ def _load_i18n() -> None:
     except (OSError, json.JSONDecodeError):
         _I18N_DICT = {}
 
+
 _load_i18n()
+
 
 def _t(key: str, default: Optional[str] = None) -> str:
     """翻译函数：按点分路径取键，如 _t("ui.status_cached")。
@@ -466,6 +503,7 @@ def _t(key: str, default: Optional[str] = None) -> str:
         return cur
     return default if default is not None else key
 
+
 # ── F1 内存召回 Skill（可选动态加载） ──
 
 # ── 功能开关汇总（便于启动日志一次打印） ──
@@ -479,6 +517,7 @@ def _feature_flags_summary() -> Dict[str, bool]:
         "F2_I18N": bool(_I18N_DICT),
     }
 
+
 def _reload_feature_flags() -> None:
     """load_dotenv 之后再调用一次，让 .env 中的开关覆盖模块级默认值。
 
@@ -490,9 +529,9 @@ def _reload_feature_flags() -> None:
     global PARALLEL_ENABLED, CACHE_ENABLED, STREAM_OUTPUT
     global INJECTION_GUARD, LANG, HETEROFUSE_DEBUG, AUTO_TUNE_ENABLED
 
-    PARALLEL_ENABLED = _env_bool("PARALLEL_ENABLED", False)
+    PARALLEL_ENABLED = _env_bool("PARALLEL_ENABLED", True)
     CACHE_ENABLED = _env_bool("CACHE_ENABLED", False)
-    STREAM_OUTPUT = _env_bool("STREAM_OUTPUT", False)
+    STREAM_OUTPUT = _env_bool("STREAM_OUTPUT", True)
     INJECTION_GUARD = _env_bool("INJECTION_GUARD", True)
     AUTO_TUNE_ENABLED = _env_bool("AUTO_TUNE_ENABLED", False)
     # v4.4.0：调试开关纳入热加载，支持 :toggle debug 运行时开启
@@ -507,6 +546,8 @@ def _reload_feature_flags() -> None:
     if CACHE_ENABLED and not _CACHE_STORE:
         _load_cache_disk()
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  .env 文件加载
 # 在读取任何环境变量之前先调用 load_dotenv()，确保 MODEL_SETTING 中的
 # os.getenv(...) 能拿到 .env 文件中写入的值。优先级：
@@ -533,13 +574,18 @@ try:
 except ImportError:
     pass
 
+
+
 # .env 加载完成后，重新解析功能开关（覆盖模块级默认值）
 try:
     _reload_feature_flags()
 except Exception:
     pass
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  Windows GBK 终端兼容
+# ────────────────────────────────────────────────────────────────────────
 # rich 会打印 ✓✗❯✅ 等 Unicode 符号，在中文 Windows (GBK 默认) 终端下
 # 可能抛 UnicodeEncodeError。这里把 stdout/stderr 强制为 UTF-8，
 # 并关闭 rich 的 legacy_windows 渲染（改用 ANSI 转义码）。
@@ -559,33 +605,99 @@ except Exception:
 # ctypes SetConsoleOutputCP(65001) 和 chcp 65001 双保险把当前控制台
 # 切到 UTF-8(65001)，让中文与 box 字符都按「单宽」渲染。
 # 仅对真实 TTY 终端生效，对 IDE 内嵌 终端 / 输出重定向的场景静默忽略。
+# ══════════════════════════════════════════════════════════════════════
 
 def _force_stream_utf8(stream):
-    """强制 UTF-8 编码输出。"""
-    try:
-        stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    """把 sys.stdout / sys.stderr 强制设为 UTF-8 编码（双层保障）。
+
+    第 1 层：reconfigure —— 大多数情况下直接生效。
+    第 2 层：reconfigure 失败或编码仍非 utf-8 时，用 io.TextIOWrapper
+            基于底层 buffer 重建流。仅当 buffer 存在且可访问时生效。
+    """
+    # 第 1 层：reconfigure
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    # 第 2 层：验证 + TextIOWrapper 兜底（reconfigure 在某些子类型上
+    # 静默失败，这里主动检查真实编码是否已变为 utf-8）
+    current_enc = (getattr(stream, "encoding", "") or "").lower()
+    if "utf" not in current_enc:
+        raw_buffer = getattr(stream, "buffer", None)
+        if raw_buffer is not None:
+            try:
+                new_stream = io.TextIOWrapper(
+                    raw_buffer,
+                    encoding="utf-8",
+                    errors="replace",
+                    line_buffering=True,
+                )
+                return new_stream
+            except Exception:
+                pass
+    return stream
+
 
 sys.stdout = _force_stream_utf8(sys.stdout)
 sys.stderr = _force_stream_utf8(sys.stderr)
 
+# Windows：设置控制台输出代码页为 UTF-8(65001) + 指定宽字符编码
+# 用 ctypes SetConsoleOutputCP（比 chcp 更可靠，不产生副作用输出）
 if sys.platform == "win32":
     try:
         import ctypes
         ctypes.windll.kernel32.SetConsoleOutputCP(65001)
     except Exception:
         pass
+    if sys.stdout.isatty():
+        try:
+            os.system("chcp 65001 > nul")
+        except Exception:
+            pass
 
-# Box 风格检测（压缩版）
-from rich import box as _rich_box
-_use_ascii = os.environ.get("HETEROFUSE_ASCII_BOX", "").lower() in ("1", "true", "yes")
-if not _use_ascii:
+
+# ─── 终端 Unicode 能力探测 ────────────────────────────────────────────
+# rich 默认用 Unicode box-drawing 字符（┌─┐）绘制表格边框。在
+# Windows CMD 传统窗口下，即使切了 chcp 65001，部分字体（如点阵
+# 宋体）仍会把 box 字符显示成宽字符导致对不齐。本函数综合判断：
+#   1) PYTHONUTF8 / PYTHONIOENCODING 显式标 UTF-8
+#   2) stdout 编码是否为 utf-8
+#   3) TERM 环境变量是否存在（xterm-256color 等通常支持完整 Unicode）
+#   4) 兜底：仅当不是传统 Windows 终端时才认为支持 Unicode box
+def _detect_unicode_box_support() -> bool:
+    """探测当前终端是否能稳定渲染 rich 默认 Unicode 表格边框。"""
+    # 显式强制禁用 Unicode box 的环境变量（方便用户手工回退）
+    if os.environ.get("HETEROFUSE_ASCII_BOX", "").lower() in ("1", "true", "yes"):
+        return False
+
     enc = (getattr(sys.stdout, "encoding", "") or "").lower()
-    _use_ascii = not ("utf" in enc or os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM") or (sys.platform != "win32" and os.environ.get("TERM")))
-BOX_STYLE = _rich_box.ASCII if _use_ascii else _rich_box.SQUARE
+    if "utf" in enc:
+        return True
 
+    term = (os.environ.get("TERM") or "").lower()
+    # 非 Windows 下 xterm / screen / alacritty / windows terminal 等
+    if sys.platform != "win32" and term:
+        return True
+
+    # Windows 下的 Windows Terminal / VSCode 集成终端通常带 TERM 或 WT_SESSION
+    if os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
+        return True
+
+    # 其他情况（典型 Windows legacy cmd.exe + GBK 代码页）保守用 ASCII
+    return False
+
+
+# 统一的 box 字符集：探测失败时回退到 ASCII 边框，保证对齐
+from rich import box as _rich_box
+
+BOX_STYLE = _rich_box.ASCII if not _detect_unicode_box_support() else _rich_box.SQUARE
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  全局配置
+# ══════════════════════════════════════════════════════════════════════
 # Console 初始化：
 #   - force_terminal=True：保证在重定向 / 部分 IDE 终端下 still 启用
 #     ANSI 着色与对齐（避免 rich 误判为「管道」而禁用 box）。
@@ -593,13 +705,7 @@ BOX_STYLE = _rich_box.ASCII if _use_ascii else _rich_box.SQUARE
 #     ANSI 转义序列，避免光标定位错乱。
 #   - 上面已经做了 chcp/utf-8 编码处理，配合 BOX_STYLE 自适应，
 #     可保证 VSCode 终端 / CMD / PowerShell 三者表格边框对齐一致。
-try:
-    console: Console = Console(legacy_windows=False, force_terminal=True)
-except Exception:
-    try:
-        console: Console = Console(legacy_windows=False)
-    except Exception:
-        console: Console = Console()  # fallback
+console: Console = Console(legacy_windows=False, force_terminal=True)
 
 # 博弈迭代轮数（每轮做一次「批评→改进」）
 MAX_ROUND: int = 1        # v5.1：2→1，一轮批判改进后即评分熔断
@@ -610,7 +716,7 @@ CALL_MAX_TOKENS: int = 512         # v5.1：1000→512，减少响应延迟
 CALL_TIMEOUT: float = 15.0         # v5.1：30→15，超时减半
 MAX_RETRIES: int = 0
 # ── v5.2：版本号（用于 exe 命名和运行时显示）──
-__version__ = "5.3.5-stable"
+__version__ = "5.3.4"
                # v5.1：1→0，不重试
 
 # 安全阈值
@@ -644,11 +750,6 @@ HETEROFUSE_DEBUG: bool = os.environ.get("HETEROFUSE_DEBUG", "").lower() in (
 # ─── 运行时状态（面板用） ───────────────────────────────────────────
 # v5.3：用 StatusRenderer 替代 Live；_status_renderer 在 run_framework 中初始化
 _status_renderer = None  # type: ignore
-# v5.3.5-stable: StatusRenderer disabled by default (conservative).
-# Set HETEROFUSE_STATUS_RENDERER=1 in .env to enable ANSI in-place refresh.
-USE_STATUS_RENDERER: bool = _env_bool("HETEROFUSE_STATUS_RENDERER", False)
-
-_round_counter: int = 1
 iteration_log: List[str] = []
 conversation_history: List[Dict[str, str]] = []
 
@@ -663,12 +764,8 @@ conversation_history: List[Dict[str, str]] = []
 # 这样博弈流程（single_model_call / fuse_screen / refresh_weight）
 # 自动适配任意数量的模型，无需改代码。
 # 打包后 __file__ 在 _MEIPASS 临时目录，但 models.json 应从 _REAL_DIR 读
-# PyInstaller 兼容：打包后 models.json 在 _MEIPASS 内部，运行时在 exe 同级
-_MODELS_BUNDLED: str = os.path.join(getattr(sys, "_MEIPASS", _REAL_DIR), "models.json")
-MODELS_JSON_PATH: str = (
-    _MODELS_BUNDLED if os.path.isfile(_MODELS_BUNDLED)
-    else os.path.join(_REAL_DIR, "models.json")
-)
+MODELS_JSON_PATH: str = os.path.join(_REAL_DIR, "models.json")
+
 
 def _get_default_models() -> List[Dict[str, Any]]:
     """内置默认模型列表（首次启动时生成 models.json 用）。
@@ -708,6 +805,7 @@ def _get_default_models() -> List[Dict[str, Any]]:
         },
     ]
 
+
 def _resolve_model_api_key(name: str, cfg_api_key: str) -> str:
     """根据模型名解析真实 API Key。
 
@@ -719,6 +817,7 @@ def _resolve_model_api_key(name: str, cfg_api_key: str) -> str:
         return cfg_api_key
     env_key = f"{name.upper()}_API_KEY"
     return os.getenv(env_key, "")
+
 
 def _resolve_model_name(name: str, cfg_model_name: str) -> str:
     """根据模型名解析真实 model_name（推理端点/模型标识）。
@@ -739,6 +838,7 @@ def _resolve_model_name(name: str, cfg_model_name: str) -> str:
         if endpoint:
             return endpoint
     return os.getenv(env_key, "")
+
 
 def load_models_config() -> Dict[str, Dict[str, Any]]:
     """加载模型配置并构建 MODEL_SETTING 字典。
@@ -849,6 +949,7 @@ def load_models_config() -> Dict[str, Dict[str, Any]]:
             }
     return setting
 
+
 # 全局模型配置（运行时由 main() 初始化，所有函数通过此字典动态读取）
 # 仅含 enabled=true 的模型；博弈逻辑（run_framework）从这里取参与者。
 MODEL_SETTING: Dict[str, Dict[str, Any]] = load_models_config()
@@ -880,9 +981,11 @@ def _verify_models_loaded(ms: Dict[str, Dict[str, Any]]) -> int:
 
 _VERIFIED_COUNT = _verify_models_loaded(MODEL_SETTING)
 
+
 # 全局禁用模型字典（enabled=false 的模型保留配置但不参与博弈）
 # 启用/禁用通过 toggle_model() 在两个字典间迁移；写盘时一并回写 models.json
 _DISABLED_MODELS: Dict[str, Dict[str, Any]] = {}
+
 
 def _sync_disabled_from_models_json() -> None:
     """从 models.json 同步禁用模型到 _DISABLED_MODELS。
@@ -934,8 +1037,10 @@ def _sync_disabled_from_models_json() -> None:
     except (OSError, ValueError, json.JSONDecodeError):
         pass
 
+
 # 模块级同步：启动时把禁用集加载到全局 _DISABLED_MODELS
 _sync_disabled_from_models_json()
+
 
 # ─── 辅助常量（v4.3.5：自定义模型管理） ───────────────────────────
 # 模型数量硬上限（含 3 个内置 + 最多 7 个自定义）
@@ -946,6 +1051,7 @@ MAX_MODEL_COUNT: int = 10
 session_memory: List[Dict[str, Any]] = []
 # session_memory.json 存在 exe 同级目录
 SESSION_MEMORY_PATH: str = os.path.join(_REAL_DIR, "session_memory.json")
+
 
 def save_memory() -> None:
     """把 session_memory 增量追加到 session_memory.json。
@@ -976,6 +1082,7 @@ def save_memory() -> None:
     else:
         # 已落盘的部分清掉，避免下次重复写入
         session_memory.clear()
+
 
 # 注册退出兜底：覆盖正常退出、Ctrl+C、异常崩溃等场景
 atexit.register(save_memory)
@@ -1009,6 +1116,7 @@ SAFE_SYSTEM_PROMPT: str = (
     "延续之前的约定、结论与事实，不要遗忘用户已经说明的信息。"
 )
 
+
 # ── 工具使用说明（拼接到 SAFE_SYSTEM_PROMPT 尾部） ────────────────
 TOOL_INSTRUCTIONS: str = (
     "\n\n"
@@ -1029,7 +1137,10 @@ TOOL_INSTRUCTIONS: str = (
 if _SKILL_IMPORTS_OK:
     SAFE_SYSTEM_PROMPT = SAFE_SYSTEM_PROMPT + TOOL_INSTRUCTIONS
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  第一层安全：输入过滤器
+# ══════════════════════════════════════════════════════════════════════
 def contains_dangerous_word(text: str) -> Optional[str]:
     """
     检查文本是否命中危险词黑名单。
@@ -1041,7 +1152,10 @@ def contains_dangerous_word(text: str) -> Optional[str]:
             return word
     return None
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  第四层安全：输出敏感词过滤与脱敏
+# ══════════════════════════════════════════════════════════════════════
 def sanitize_snippet(text: str, max_len: int = MAX_SNIPPET_LEN) -> str:
     """
     对终端展示的回答摘要做安全处理：
@@ -1052,6 +1166,7 @@ def sanitize_snippet(text: str, max_len: int = MAX_SNIPPET_LEN) -> str:
         return "[已过滤]"
     snippet = text.strip().replace("\n", " ")
     return snippet[:max_len] + ("..." if len(snippet) > max_len else "")
+
 
 def _sanitize_model_text(text: str) -> str:
     """清洗模型返回文本（紧急修复 v5.0：消除乱码残留与控制字符）。
@@ -1076,6 +1191,7 @@ def _sanitize_model_text(text: str) -> str:
     cleaned = "\n".join(line.rstrip() for line in cleaned.splitlines())
     return cleaned.strip()
 
+
 def output_guard(text: str) -> Optional[str]:
     """
     最终输出护栏：对模型生成的最终回答做敏感词检查。
@@ -1085,8 +1201,12 @@ def output_guard(text: str) -> Optional[str]:
         return None
     return text
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  Skill 插件系统
+# ══════════════════════════════════════════════════════════════════════
 SkillFunc = Callable[[str, Dict[str, Any]], str]
+
 
 def load_skills(skill_dir: str) -> Dict[str, SkillFunc]:
     """
@@ -1120,6 +1240,7 @@ def load_skills(skill_dir: str) -> Dict[str, SkillFunc]:
             console.print(f"  [red]✗[/red] 插件加载失败 {fname}: {e}")
     return skills
 
+
 def run_loaded_skills(
     skills: Dict[str, SkillFunc],
     task: str,
@@ -1136,7 +1257,10 @@ def run_loaded_skills(
             console.print(f"  [yellow]![/yellow] 插件 {name} 执行异常: {e}")
     return results
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  模型调用层
+# ══════════════════════════════════════════════════════════════════════
 def single_model_call(
     model_id: str,
     messages: List[Dict[str, str]]
@@ -1291,6 +1415,7 @@ def single_model_call(
         "status_code": last_code,
     }
 
+
 def single_model_call_batch(
     model_ids: List[str],
     messages: List[Dict[str, str]],
@@ -1360,7 +1485,10 @@ def single_model_call_batch(
             })
     return ordered
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  熔断与评分
+# ══════════════════════════════════════════════════════════════════════
 def fuse_screen(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """熔断筛选：保留有效且有实质内容的回答。"""
     valid: List[Dict[str, Any]] = []
@@ -1374,6 +1502,7 @@ def fuse_screen(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         ):
             valid.append(item)
     return valid
+
 
 def refresh_weight(
     score_dict: Dict[str, float],
@@ -1397,6 +1526,7 @@ def refresh_weight(
                 active.append(mid)
     iteration_log.append("权重已重新分配")
     return active
+
 
 def get_judge_score(
     target_answer: str,
@@ -1422,7 +1552,7 @@ def get_judge_score(
     for raw in results:
         ans = (raw.get("answer") or "").strip()
         # v5.2：评委响应可能附带解释文本，用正则提取第一个 0-1 之间的小数
-        m = re.search(r"([0]\.[0-9]+|1\.0|[01](?:\.[0-9]+)?)", ans)
+        m = _re.search(r"([0]\.[0-9]+|1\.0|[01](?:\.[0-9]+)?)", ans)
         try:
             val = float(m.group(1)) if m else 0.5
             val = max(0.0, min(val, 1.0))
@@ -1434,7 +1564,10 @@ def get_judge_score(
     # 注意：不在评分过程中刷新 Live 面板，避免终端面板重复显示
     return avg
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  终端可视化
+# ══════════════════════════════════════════════════════════════════════
 def generate_visual_table(
     round_num: int,
     score_dict: Dict[str, float],
@@ -1462,7 +1595,7 @@ def generate_visual_table(
         for log_item in iteration_log:
             if log_item.startswith(f"{mid}_time:"):
                 try:
-                    _tm = re.search(r"[\d.]+", log_item.split(":", 1)[1])
+                    _tm = _re.search(r"[\d.]+", log_item.split(":", 1)[1])
                     if _tm:
                         consume_time = float(_tm.group(0))
                 except (ValueError, IndexError):
@@ -1501,6 +1634,7 @@ def generate_visual_table(
         title="[bold blue]HeteroFuse Live[/bold blue]",
         border_style="blue",
     )
+
 
 def _enable_windows_paste() -> None:
     """启用 Windows 控制台「快速编辑 + 插入」模式，让右键粘贴可用。
@@ -1544,6 +1678,7 @@ def _enable_windows_paste() -> None:
         # 任何异常（非控制台、权限等）都静默，不影响启动
         pass
 
+
 def _show_paste_hint() -> None:
     """在 Logo 下方显示 2 秒「右键即可粘贴」提示，随后清除该行。
 
@@ -1563,22 +1698,43 @@ def _show_paste_hint() -> None:
     except Exception:
         pass
 
+
 def render_logo() -> None:
-    """启动 Logo（硬编码 ASCII，无需 pyfiglet 依赖）。"""
+    """渲染启动 Logo（pyfiglet slant 字体 + rich 彩色）。
+
+    降级路径：当 pyfiglet 缺失或终端不支持 Unicode 块字符时，
+    改用 ASCII 边框（#）组合的 Logo，保证 Windows legacy CMD 也能看清。
+    """
     console.print()
-    console.print(Align.center(Text(r"""
-  _    _      _              _____          ___
- | |  | |    | |            |  ___|        / _ \
- | |__| | ___| |_ ___ _ __ | |_ ___  _   _/ /_\ \___
- |  __  |/ _ \ __/ _ \ '__||  _/ _ \| | | |  _  / __|
- | |  | |  __/ ||  __/ |   | || (_) | |_| | | | \__ \
- |_|  |_|\___|\__\___|_|   \_| \___/ \__,_\_| |_/___/
-""", style="bold cyan")))
-    console.print(Align.center(Text("多模型博弈安全框架 · Terminal Edition", style="dim")))
-    console.print(Align.center(Text("多异构大模型 -> 互评博弈 -> 四层安全护栏 -> 合规输出", style="dim")))
+    if pyfiglet is not None:
+        try:
+            art = pyfiglet.figlet_format("HeteroFuse", font="slant")
+            console.print(Align.center(Text(art, style="bold cyan")))
+        except Exception:
+            # pyfiglet 字体加载异常时降级
+            art = "##### HeteroFuse #####"
+            console.print(Align.center(Text(art, style="bold cyan")))
+    else:
+        # 没有 pyfiglet：用 ASCII 替代，避免在 GBK 终端下 ████ 显示不全
+        console.print(
+            Align.center(Text("##### HeteroFuse #####", style="bold cyan"))
+        )
+    console.print(
+        Align.center(
+            Text("多模型博弈安全框架 · Terminal Edition · MIT License", style="dim")
+        )
+    )
+    console.print(
+        Align.center(
+            Text("多异构大模型 -> 互评博弈 -> 四层安全护栏 -> 合规输出", style="dim")
+        )
+    )
     console.print()
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  上下文压缩（自研）—— 在对话变长时自动摘要，避免 Token 爆炸
+# ══════════════════════════════════════════════════════════════════════
 COMPRESSION_METHOD = os.getenv("COMPRESSION_METHOD", "local").strip().lower()
 COMPRESSION_TRIGGER     = 6   # 对话历史 ≥ 6 条时触发压缩（决定2）
 COMPRESS_KEEP_RECENT    = 4   # 保留最近 N 条原文（= 最近 2 轮：用户+助手）（决定2）
@@ -1587,12 +1743,14 @@ COMPRESS_KEEP_RECENT    = 4   # 保留最近 N 条原文（= 最近 2 轮：用�
 _COMPRESS_CACHE: Dict[str, str] = {}
 _COMPRESS_LOCK: Any = threading.Lock()
 
+
 def _estimate_tokens(text: str) -> int:
     """粗略估算 token 数。中文字符 ≈1.5 字/token，英文 ≈4 字符/token，
     取折中系数。仅用于触发阈值判断，无需精确。"""
     cn = sum(1 for ch in text if '\u4e00' <= ch <= '\u9fff')
     other = len(text) - cn
     return int(cn * 1.5 + other / 4) + 1
+
 
 def comprapi_summarize(text: str, max_tokens: int = 500) -> str:
     """API 模式：调用豆包（或第一个可用模型）对历史对话做摘要。
@@ -1634,6 +1792,7 @@ def comprapi_summarize(text: str, max_tokens: int = 500) -> str:
 
     return _local_summarize(text, max_tokens)
 
+
 def _local_summarize(text: str, max_tokens: int = 500) -> str:
     """决定2 本地摘要（v5.0）：按角色提取 用户意图 / 助手首句 / 关键结论。
 
@@ -1652,7 +1811,7 @@ def _local_summarize(text: str, max_tokens: int = 500) -> str:
         # 解析 [role] content 格式
         role = "user"
         content = line
-        m = re.match(r"\[(\w+)\]\s*(.*)", line)
+        m = _re.match(r"\[(\w+)\]\s*(.*)", line)
         if m:
             role = m.group(1).lower()
             content = m.group(2)
@@ -1660,7 +1819,7 @@ def _local_summarize(text: str, max_tokens: int = 500) -> str:
             first = content[:60]
             snippets.append(f"问:{first}")
         elif role in ("assistant", "ai", "bot"):
-            parts = re.split(r"[。！？\.!\?]", content)
+            parts = _re.split(r"[。！？\.!\?]", content)
             first_s = (parts[0] or content)[:50]
             tail = content.strip()[-40:]
             snippets.append(f"答首:{first_s}|尾:{tail}")
@@ -1670,6 +1829,7 @@ def _local_summarize(text: str, max_tokens: int = 500) -> str:
         if _estimate_tokens(" | ".join(snippets)) >= max_tokens:
             break
     return " | ".join(snippets)
+
 
 def compress_conversation_history(
     history: List[Dict[str, str]], max_tokens: int = 500
@@ -1727,6 +1887,7 @@ def compress_conversation_history(
 
     return [{"role": "system", "content": f"[对话摘要] {summary}"}] + recent
 
+
 def maybe_compress_history() -> None:
     """v5.1 同步压缩：在前台执行，确保下次调用前历史已压缩。
 
@@ -1751,7 +1912,11 @@ def maybe_compress_history() -> None:
             f"[dim][压缩] 完成：{before} → {len(conversation_history)} 条[/dim]"
         )
 
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  v5.2 auto_tune：自动权重微调
+# ══════════════════════════════════════════════════════════════════════
 def _auto_tune_weights() -> None:
     """每 10 轮自动分析模型性能，微调 models.json 中的权重。
 
@@ -1769,12 +1934,12 @@ def _auto_tune_weights() -> None:
 
         # 从 iteration_log 解析评分和耗时
         for log in iteration_log[-30:]:
-            m = re.match(r"(\w+)_time:([\d.]+)", log)
+            m = _re.match(r"(\w+)_time:([\d.]+)", log)
             if m:
                 times[m.group(1)].append(float(m.group(2)))
             for mid in MODEL_SETTING:
                 if f"{mid} 评分" in log:
-                    sm = re.search(r"评分 ([\d.]+)", log)
+                    sm = _re.search(r"评分 ([\d.]+)", log)
                     if sm:
                         scores[mid].append(float(sm.group(1)))
 
@@ -1814,7 +1979,9 @@ def _auto_tune_weights() -> None:
     except Exception:
         pass
 
+# ══════════════════════════════════════════════════════════════════════
 #  TOOL 标记解析与执行（模仿 OpenClaw）
+# ══════════════════════════════════════════════════════════════════════
 # 匹配格式：[TOOL:func_name key1="val1" key2="val2"]
 # v5.3.2：TOOL 解析改用括号匹配 + 智能参数解析
 # 解决 content 参数中嵌入引号（如 "__main__"）导致截断的问题
@@ -1830,7 +1997,7 @@ def _parse_tool_params(params_str: str) -> Dict[str, str]:
     key_positions: list = []  # [(key_start, val_start, key_name), ...]
     pos = 0
     while pos < len(params_str):
-        m = re.search(r'(\w+)="', params_str[pos:])
+        m = _re.search(r'(\w+)="', params_str[pos:])
         if not m:
             break
         key_positions.append((pos + m.start(), pos + m.end(), m.group(1)))
@@ -1852,6 +2019,7 @@ def _parse_tool_params(params_str: str) -> Dict[str, str]:
         params[key] = value
     
     return params
+
 
 def parse_tool_calls(text: str) -> List[Dict[str, Any]]:
     """从模型回答中解析所有 TOOL 标记。
@@ -1912,6 +2080,7 @@ def parse_tool_calls(text: str) -> List[Dict[str, Any]]:
     
     return calls
 
+
 def audit_code(code: str) -> tuple:
     """代码安全审计（正则 + AST 双引擎）。
 
@@ -1949,6 +2118,7 @@ def audit_code(code: str) -> tuple:
         if _re_local.search(pat, code, _re_local.IGNORECASE):
             return False, f"代码安全审计未通过，已熔断: 命中危险模式 {pat}"
     return True, "审计通过"
+
 
 def execute_tool_calls(calls: List[Dict[str, Any]]) -> List[str]:
     """执行一批 TOOL 调用，返回结果文本列表（用于注入对话）。
@@ -2019,7 +2189,7 @@ def run_framework(
     A1 新增：入口处做 prompt 注入检测（INJECTION_GUARD=true 时启用，
     默认关闭保证兼容）。命中 → 直接拦截，不调用任何模型。
     """
-    global _status_renderer, _AUTO_TUNE_COUNTER
+    global _status_renderer
 
     # ── A1 Prompt 注入检测（默认关闭） ──
     if INJECTION_GUARD:
@@ -2070,18 +2240,17 @@ def run_framework(
         + [{"role": "user", "content": task_prompt}]
     )
 
-    global _round_counter
     round_count: int = 1
-    _round_counter = 1
     score_collection: Dict[str, float] = {}
     current_answers: Dict[str, str] = {}
     active_models: List[str] = list(MODEL_SETTING.keys())
 
+    # ═══════════════════════════════════════════════════════════
     #  v5.3：用 StatusRenderer（ANSI 原地刷新）替代 rich.Live
     #  解决面板重复/最大化错位/stdin 冲突三大 bug
-    if USE_STATUS_RENDERER:
-        renderer = StatusRenderer(console)
-        _status_renderer = renderer
+    # ═══════════════════════════════════════════════════════════
+    renderer = StatusRenderer(console)
+    _status_renderer = renderer
     renderer.render(generate_visual_table(round_count, score_collection))
 
     # ═══ 第 0 步：初始独立回答 ═══
@@ -2245,10 +2414,8 @@ def run_framework(
         snippets: Dict[str, str] = {
             m: current_answers.get(m, "") for m in MODEL_SETTING
         }
-        if USE_STATUS_RENDERER:
-            renderer.render(generate_visual_table(round_count, score_collection, snippets))
+        renderer.render(generate_visual_table(round_count, score_collection, snippets))
         round_count += 1
-        _round_counter = round_count
 
     # ═══ 联合安全评分（第四层安全的关键）═══
     iteration_log.append("==== 联合安全评分 ====")
@@ -2371,6 +2538,7 @@ def run_framework(
     _status_renderer = None
     return final
 
+
 def _build_fuse_result(status: str, msg: str) -> Dict[str, Any]:
     """构建熔断/拦截时的返回结构。"""
     return {
@@ -2381,8 +2549,13 @@ def _build_fuse_result(status: str, msg: str) -> Dict[str, Any]:
         "latest_weight": {k: v["weight"] for k, v in MODEL_SETTING.items()},
     }
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  主入口
+# ══════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════
 #  目标 1：启动时 env 选择模块（rich Prompt 交互）
+# ══════════════════════════════════════════════════════════════════════
 def _is_env_complete() -> bool:
     """快速判断 .env 是否至少配置了一个模型的 api_key + model_name。
 
@@ -2390,6 +2563,7 @@ def _is_env_complete() -> bool:
     不完整则引导用户完成配置。
     """
     return not check_config()
+
 
 def _run_demo_mode_brief() -> None:
     """演示模式说明：所有 *_API_KEY 为空时模型调用会失败，但程序可启动。
@@ -2407,6 +2581,7 @@ def _run_demo_mode_brief() -> None:
             border_style="yellow",
         )
     )
+
 
 def run_env_selector() -> str:
     """启动时若 .env 不完整，弹出一个交互式菜单让用户选择配置方式。
@@ -2468,6 +2643,7 @@ def run_env_selector() -> str:
         _run_demo_mode_brief()
     return mode
 
+
 def _full_extra_options() -> None:
     """完整配置模式附加项：可选参数一次性问完再写入 .env。\n\n    覆盖项：COMPRESSION_METHOD / CACHE_ENABLED / STREAM_OUTPUT /\n    PARALLEL_ENABLED / INJECTION_GUARD / TRUSTED_COMMANDS / LANG。\n    默认值与 .env.example 完全一致，回车即用默认。\n    """
     console.print(
@@ -2502,7 +2678,10 @@ def _full_extra_options() -> None:
         load_dotenv(_DOTENV_PATH, override=True)
     _reload_feature_flags()
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  v4.3.4 新增：:env 单项修改 + :env show
+# ══════════════════════════════════════════════════════════════════════
 # 所有可单项修改的配置项（顺序即菜单显示顺序）
 # 每项含：env_key、label、默认值、是否密码字段、说明
 _ENV_ITEMS: List[Dict[str, Any]] = [
@@ -2522,6 +2701,7 @@ _ENV_ITEMS: List[Dict[str, Any]] = [
     {"key": "INJECTION_GUARD",  "label": "启用注入检测 (0/1)","default": "0",      "password": False},
     {"key": "LANG",             "label": "界面语言 (zh_CN/en_US)","default": "zh_CN","password": False},
 ]
+
 
 def _single_item_config() -> bool:
     """单项修改配置：列出所有 env key，用户选 1 个修改，其它保留。
@@ -2655,6 +2835,7 @@ def _single_item_config() -> bool:
     console.print(f"[green]✓ 已更新 {env_key}，立即生效。[/green]")
     return True
 
+
 def env_show() -> None:
     """:env show 子命令：打印当前所有配置项的值。
 
@@ -2676,6 +2857,7 @@ def env_show() -> None:
             disp = "[dim](空)[/dim]"
         tbl.add_row(item["label"], disp)
     console.print(tbl)
+
 
 def env_kv_modify(rest: str) -> None:
     """v4.4.0：:env <KEY> [VALUE] 单项查看/修改配置。
@@ -2731,7 +2913,10 @@ def env_kv_modify(rest: str) -> None:
         f"[dim]（已写入 {_DOTENV_PATH} 并热加载）[/dim]"
     )
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  目标 3：:toggle / :status / :reset 命令实现
+# ══════════════════════════════════════════════════════════════════════
 # 功能名 → 环境变量名映射（支持 :toggle <功能名> 动态开关）
 _TOGGLE_MAP: Dict[str, str] = {
     "cache": "CACHE_ENABLED",
@@ -2741,6 +2926,7 @@ _TOGGLE_MAP: Dict[str, str] = {
     "debug": "HETEROFUSE_DEBUG",
     "auto_tune": "AUTO_TUNE_ENABLED",   # v5.2：自动权重微调   # v4.4.0：运行时切换调试日志
 }
+
 
 def toggle_feature(name: str) -> None:
     """动态切换某个功能开关（运行时立即生效，不重启）。
@@ -2764,6 +2950,7 @@ def toggle_feature(name: str) -> None:
     _reload_feature_flags()
     state = "🟢 ON" if not current else "⚪ OFF"
     console.print(f"[green]✓ {name} → {state}（{env_key}={new_val}）[/green]")
+
 
 def _persist_env_line(key: str, value: str) -> None:
     """把 key=value 同步写入 .env 文件（存在则替换该行，不存在则追加）。"""
@@ -2789,6 +2976,7 @@ def _persist_env_line(key: str, value: str) -> None:
             f.writelines(lines)
     except OSError:
         pass
+
 
 def set_workspace(path: str) -> bool:
     """自定义工作空间（安全沙箱根目录），运行时切换并持久化到 .env。
@@ -2851,6 +3039,7 @@ def set_workspace(path: str) -> bool:
     )
     return True
 
+
 def _latest_model_times() -> Dict[str, float]:
     """从 iteration_log 解析每个模型【最新一次】的调用耗时（秒）。
 
@@ -2865,7 +3054,7 @@ def _latest_model_times() -> Dict[str, float]:
             tag = f"{mid}_time:"
             if mid not in times and log_item.startswith(tag):
                 rest = log_item[len(tag):]
-                m = re.search(r"[\d.]+", rest)
+                m = _re.search(r"[\d.]+", rest)
                 if m:
                     try:
                         times[mid] = float(m.group(0))
@@ -2873,8 +3062,17 @@ def _latest_model_times() -> Dict[str, float]:
                         pass
     return times
 
+
 def _restore_live_state() -> None:
-    """恢复 Live 显示状态（防御性清理）。"""
+    """博弈被中断/异常时，防御性恢复 Live 显示状态。
+
+    run_framework 用 ``with Live()`` 上下文管理器，正常退出会自动
+    ``__exit__`` 清理；但被 KeyboardInterrupt 中断时，为保险起见显式停止
+    并复位全局 ``live_display``，避免下一次 run_framework 创建新 Live 时
+    检测到残留对象导致渲染异常。
+
+    本函数不修改 run_framework 本体（铁律），仅作为调用方的善后工具。
+    """
     global _status_renderer
     if _status_renderer is not None:
         try:
@@ -2882,6 +3080,7 @@ def _restore_live_state() -> None:
         except Exception:
             pass
     _status_renderer = None
+
 
 def show_status() -> None:
     """:status 命令：以表格展示所有配置项与功能开关的当前状态。"""
@@ -2959,6 +3158,7 @@ def show_status() -> None:
         )
     )
 
+
 def reset_all() -> None:
     """:reset 命令：清空缓存（S2）、对话历史、会话记忆，恢复到初始状态。"""
     # 清空内存中的缓存与历史
@@ -3001,7 +3201,10 @@ def reset_all() -> None:
         )
     )
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  主入口
+# ══════════════════════════════════════════════════════════════════════
 def check_config() -> List[str]:
     """检查 API Key / model_name 是否已配置，返回未配置项列表。
 
@@ -3017,6 +3220,7 @@ def check_config() -> List[str]:
         if not cfg.get("model_name"):
             missing.append(f"{mid}.model_name")
     return missing
+
 
 def print_config_debug() -> None:
     """启动时打印已加载模型的配置状态（调试点）。
@@ -3044,21 +3248,67 @@ def print_config_debug() -> None:
     else:
         console.print("  [yellow]python-dotenv 未安装，仅读取系统环境变量[/yellow]")
 
-def masked_input(prompt_text: str) -> str:
-    """星号回显的密码输入：使用 rich Prompt.ask(password=True)。
 
-    比自定义 msvcrt 循环更简洁，且能正确处理粘贴事件。
+def masked_input(prompt_text: str) -> str:
+    """星号回显的密码输入：逐字符读取、显示 *、回车确认。
+
+    不使用 rich Prompt.ask(password=True)，避免部分终端（IDE 内嵌控制台 /
+    管道 stdin）在隐藏模式下无法读取按键导致卡死。Windows 用 msvcrt 逐键
+    读取；其它平台或缺 msvcrt 时回退到 getpass（无星号但可用）。
+
+    支持：退格删除（同步擦除 *）、Ctrl+C 取消、Ctrl+Z 视为空输入。
     """
+    # 先渲染提示（支持 rich 标记），不带尾随换行
     try:
-        from rich.prompt import Prompt
-        result = Prompt.ask(prompt_text, password=True)
-        return result or ""
+        console.print(prompt_text, end="")
+        console.file.flush()
     except Exception:
-        import getpass
-        try:
-            return getpass.getpass(prompt_text)
-        except (EOFError, KeyboardInterrupt):
-            return ""
+        sys.stdout.write(prompt_text)
+        sys.stdout.flush()
+
+    # Windows：msvcrt 逐字符读取 + 星号回显
+    if msvcrt is not None and sys.stdin.isatty():
+        chars: List[str] = []
+        while True:
+            ch = msvcrt.getch()
+            b = ch[0] if isinstance(ch, (bytes, bytearray)) else ord(ch)
+            if b == 13:  # 回车确认
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                break
+            elif b in (8, 127):  # 退格 / Delete：删除一个字符并擦除 *
+                if chars:
+                    chars.pop()
+                    try:
+                        msvcrt.putch(b"\b \b")
+                    except Exception:
+                        sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+            elif b == 3:  # Ctrl+C：取消
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                raise KeyboardInterrupt
+            elif b == 26:  # Ctrl+Z：视为空输入（EOF）
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return ""
+            elif 32 <= b <= 126:  # 可见 ASCII：追加并回显 *
+                chars.append(chr(b))
+                try:
+                    msvcrt.putch(b"*")
+                except Exception:
+                    sys.stdout.write("*")
+                    sys.stdout.flush()
+            # 其它控制字符忽略
+        return "".join(chars)
+
+    # 回退：非 Windows / 非 TTY —— 用 getpass（无星号，但跨平台可用）
+    import getpass
+    try:
+        return getpass.getpass("")
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
 
 def run_config_wizard() -> bool:
     """终端交互式配置向导：逐项询问并写入项目根目录的 .env 文件。
@@ -3237,6 +3487,7 @@ def run_config_wizard() -> bool:
     )
     return True
 
+
 def _apply_env_to_model_setting() -> None:
     """把最新的环境变量（.env 或系统）回填到 MODEL_SETTING 全局字典。
 
@@ -3264,7 +3515,10 @@ def _apply_env_to_model_setting() -> None:
         if val and model_name in MODEL_SETTING:
             MODEL_SETTING[model_name][field] = val
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  v4.3.4 新增：:model add / list / remove（动态增删模型渠道）
+# ══════════════════════════════════════════════════════════════════════
 def _save_models_json() -> bool:
     """把当前 MODEL_SETTING + _DISABLED_MODELS 全量回写到 models.json。
 
@@ -3295,6 +3549,7 @@ def _save_models_json() -> bool:
     except OSError as exc:
         console.print(f"[red]写入 models.json 失败：{exc}[/red]")
         return False
+
 
 def add_model_to_config(
     name: str,
@@ -3408,6 +3663,7 @@ def add_model_to_config(
     )
     return True
 
+
 def remove_model_from_config(name: str) -> bool:
     """从 models.json + MODEL_SETTING 中删除一个模型。
 
@@ -3474,6 +3730,7 @@ def remove_model_from_config(name: str) -> bool:
     console.print(f"[green]✓ 模型 [{name}] 已删除并立即生效。[/green]")
     return True
 
+
 def toggle_model(name: str, enable: bool) -> bool:
     """禁用/启用某个模型，在 MODEL_SETTING ↔ _DISABLED_MODELS 之间迁移。
 
@@ -3538,6 +3795,7 @@ def toggle_model(name: str, enable: bool) -> bool:
     console.print(f"[green]✓ 已{action_ch} 模型 [{name}]，立即生效。[/green]")
     return True
 
+
 def list_models() -> None:
     """:model list 命令：以表格展示所有已配置的模型（含启用/禁用/内置标志）。"""
     total = len(MODEL_SETTING) + len(_DISABLED_MODELS)
@@ -3582,7 +3840,10 @@ def list_models() -> None:
         _add_row(mname, cfg, "[red]⚪ 禁用[/red]")
     console.print(tbl)
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  v4.3.5 新增：交互式"管理自定义模型"子菜单
+# ══════════════════════════════════════════════════════════════════════
 def _model_builtin_names() -> set:
     """返回当前内置模型名称集合（启动时固化）。"""
     return {
@@ -3590,6 +3851,7 @@ def _model_builtin_names() -> set:
     } | {
         m for m, cfg in _DISABLED_MODELS.items() if cfg.get("builtin", False)
     }
+
 
 def _prompt_index(verb: str, total: int) -> int:
     """序号选择通用辅助：提示用户输入序号 1..total。
@@ -3612,6 +3874,7 @@ def _prompt_index(verb: str, total: int) -> int:
         console.print(f"[red]序号超出范围（1-{total}）[/red]")
         return -1
     return idx
+
 
 def _add_model_interactive() -> bool:
     """交互式添加新模型：逐项询问名称/URL/Key/model_name/weight/timeout。
@@ -3721,6 +3984,7 @@ def _add_model_interactive() -> bool:
         weight=weight, timeout=timeout, builtin=False,
     )
 
+
 def _remove_model_interactive() -> bool:
     """交互式删除自定义模型。
 
@@ -3768,6 +4032,7 @@ def _remove_model_interactive() -> bool:
         return False
     return remove_model_from_config(target_name)
 
+
 def _toggle_model_interactive(enable: bool) -> bool:
     """交互式启用/禁用模型。
 
@@ -3812,6 +4077,7 @@ def _toggle_model_interactive(enable: bool) -> bool:
         return False
     return toggle_model(cands[idx - 1], enable)
 
+
 def custom_model_menu() -> None:
     """\"管理自定义模型\"子菜单（从 env 选择模块 [6] 进入）。
 
@@ -3850,6 +4116,7 @@ def custom_model_menu() -> None:
         elif choice == "5":
             _toggle_model_interactive(enable=True)
 
+
 def show_help() -> None:
     console.print(
         Panel(
@@ -3873,7 +4140,10 @@ def show_help() -> None:
         )
     )
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  F3：Markdown 博弈报告生成
+# ══════════════════════════════════════════════════════════════════════
 def generate_report(output_path: Optional[str] = None) -> str:
     """生成本次会话的 Markdown 报告（含 Mermaid 时序图）。
 
@@ -4002,10 +4272,13 @@ sequenceDiagram
             return ""
     return output_path
 
+
+# ══════════════════════════════════════════════════════════════════════
 #  Skill 本地扫描辅助
 #  v4.3.7：已彻底移除「Skill 市场」远程下载功能（registry/install/update/info/remove）
 #          本文件仅保留本地插件扫描能力（_scan_installed_skills），配合
 #          /skills 列出、/reload 重载。
+# ══════════════════════════════════════════════════════════════════════
 def _scan_installed_skills() -> set:
     """扫描本地 SKILL_DIR 内已安装的 Skill 名称集合（不含 .py 后缀）。
 
@@ -4020,6 +4293,8 @@ def _scan_installed_skills() -> set:
     except OSError:
         pass
     return installed
+
+
 
 def interactive_loop(skills: Dict[str, SkillFunc]) -> None:
     """交互式 REPL 循环。"""
@@ -4342,6 +4617,7 @@ def interactive_loop(skills: Dict[str, SkillFunc]) -> None:
         # 本次博弈总耗时（run_framework 调用方计时，成功/失败两路径都显示）
         console.print(f"[dim]⏱ 本次博弈总耗时 → {_run_elapsed:.2f}s[/dim]")
 
+
 def main() -> None:
     render_logo()
     # 启用 Windows 控制台快速编辑/插入模式（右键粘贴），并显示 2 秒提示
@@ -4385,27 +4661,9 @@ def main() -> None:
     # 启动交互循环
     interactive_loop(skills)
 
+
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        try:
-            console.print("\n[dim]已退出[/dim]")
-        except Exception:
-            print("\n已退出")
-    except Exception as exc:
-        import traceback
-        tb = traceback.format_exc()
-        try:
-            console.print(f"\n[red]程序异常退出: {exc}[/red]")
-            console.print(f"[dim]{tb}[/dim]")
-            console.print("\n[yellow]请按任意键退出...[/yellow]")
-            input()
-        except Exception:
-            print(f"\n程序异常退出: {exc}")
-            print(tb)
-            print("\n请按任意键退出...")
-            try:
-                input()
-            except Exception:
-                pass
+        console.print("\n[dim]用户中断，退出。[/dim]")
