@@ -1,0 +1,33 @@
+﻿# 敏感文件
+.env
+*.secret
+models.json
+config.json
+
+# 缓存/临时文件
+__pycache__/
+*.pyc
+cache.json
+session_memory.json
+*.log
+auto_tune.log
+tool_audit.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 构建产物
+build/
+*.spec
+*.egg-info/
+
+# 二进制分发（通过 GitHub Releases 单独发布）
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini

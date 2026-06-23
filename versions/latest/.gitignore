@@ -1,0 +1,45 @@
+﻿# ── Python ──────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+develop-eggs/
+sdist/
+wheels/
+*.egg
+pip-wheel-metadata/
+
+# ── 虚拟环境 ────────────────────────────────────────────
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ── 敏感配置（核心：绝不提交真实 API Key） ──────────────
+.env
+.env.*
+!.env.example
+
+# ── 本地日志 / 临时输出 ─────────────────────────────────
+*.log
+HeteroFuse_validation_log.txt
+双案例博弈详情对比.txt
+
+# ── IDE / 编辑器 ────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── 模型配置（含 API Key，使用 models.json.example 作为模板）──
+/models.json

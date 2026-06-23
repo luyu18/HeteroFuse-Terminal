@@ -1,0 +1,70 @@
+基础命令
+/help — 完整命令索引
+/skills — 列出已加载的本地 Skill（SKILL_DIR 下的 .py）
+/reload — 重新扫描 Skill 目录，显示加载数量与列表
+/quit — 退出
+
+配置与状态（控制面板）
+:config — 重新打开 env 配置向导（填 API Key 等）
+:env    — 等同 :config（v4.3.4 新增，打开 env 选择模块，含「单项修改」选项）
+:env show — 打印当前所有配置项的值（API Key 仅显示前 4 位 + ***，如 sk-x***）
+:model add <名称> <base_url> <api_key> <model_name> [weight] [timeout]
+        — 动态新增模型渠道（v4.3.4），自动追加 models.json 并立即生效
+          示例: :model add GLM https://open.bigmodel.cn/api/paas/v4/chat/completions sk-xxx glm-4-flash 0.3 25
+          说明: api_key 填 "env" 表示从环境变量 {NAME}_API_KEY 读取
+:model list — 列出当前所有已配置模型（名称 / Key 脱敏 / 权重 / base_url）
+:model remove <名称> — 删除指定模型（强制二次确认，至少保留 1 个）
+:status — 表格显示模型配置 + 功能开关 + 路径（SKILL_DIR/WORK_DIR/.env）+ 历史条数
+:toggle <name> — 运行时开关功能，写入 .env。name 取值：
+    cache     — 语义缓存（重复问题秒回）
+    stream    — 流式输出（逐 token 显示）
+    parallel  — 模型并行调用
+    injection — Prompt 注入检测
+    skill_market — Skill 市场开关（仅影响 :skill install/update 需要联网的操作）
+:reset — 清空缓存/对话历史/会话记忆，恢复初始
+
+工作空间与报告
+:workspace <dir> — 切换安全沙箱工作目录（如 :workspace D:\MyAI），同步 .env + system_skill，禁止系统目录
+:report — 生成 Markdown 博弈报告（含模型权重/耗时/Mermaid 流程图/会话记忆）到 WORK_DIR\reports\
+
+═══ Skill 市场（v4.3.3 深度增强）═══
+说明：list/search/info 仅本地缓存读取（24h TTL），无需开 market 开关；
+      install/update 需联网 + SKILL_MARKET_ENABLED 开启，关闭时交互式询问是否临时启用。
+
+:skill                 — 显示用法面板（不带参数等价 :skill list）
+:skill list            — 列出市场所有 Skill（名称/版本/作者/已安装✓标记）
+:skill search <keyword> — 关键字过滤（同时匹配 name+author+desc，不区分大小写）
+:skill info <name>     — 显示某 Skill 详情（名称/版本/作者/描述/源URL/已装状态）+ 下一步动作提示
+:skill install <name>  — 从市场下载到 SKILL_DIR（强制 audit_code 审计，危险代码拒绝写入）
+:skill update <name>   — 更新单个 Skill（重新下载 + 重新审计 + 覆盖）
+:skill update --all    — 一键更新全部已安装 Skill（返回成功计数）
+:skill remove <name>   — 卸载本地 Skill（强制二次确认 + 沙盒路径校验，绝不删 SKILL_DIR 之外文件）
+
+【关闭市场开关时的行为】
+  · list/search/info：仍可查询本地缓存（若超期且无网则降级使用过期缓存）
+  · install/update ：弹出"市场关闭，临时启用? [y/N]"，选 y 则本次会话启用且持久化到 .env
+
+【安全护栏（不可突破）】
+  · 所有下载的 .py 在写入前必须通过 audit_code 沙盒审计
+  · remove 操作做三重校验：
+      1. 名称规范化（防止路径穿越 ../）
+      2. resolve_path 沙盒定位 → 路径必须严格在 SKILL_DIR 之下
+      3. 独立 Prompt.ask 二次人工确认（默认 N，必须显式输入 y）
+
+Skill 工具调用（模型在回答中自动插入，非用户命令）
+模型回答里含 [TOOL:操作 参数=值] 时框架自动执行：
+[TOOL:read_file path="..."]
+[TOOL:write_file path="..." content="..."]
+[TOOL:list_files path="."]
+[TOOL:create_folder path="..."]
+[TOOL:run_command command="..."]
+[TOOL:search_web query="..."]
+[TOOL:fetch_url url="..."]
+
+═══ 退出与文件位置 ═══
+默认路径：
+  · WORK_DIR = C:\Users\<用户>\.HeteroFuse
+  · SKILL_DIR = WORK_DIR\skills
+  · 报告/缓存 = WORK_DIR\reports\ 与 WORK_DIR\.market_cache.json
+  · 配置 = WORK_DIR\.env
+切换方法：:workspace <新路径>（系统目录被拒绝）后在 :status 中回看

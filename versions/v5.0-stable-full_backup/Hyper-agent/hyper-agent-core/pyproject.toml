@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyper-agent-core"
+version = "0.1.0"
+description = "Hyper-Agent 多智能体AI框架 - 闭源内核"
+authors = [{name = "Hyper-Agent Team"}]
+requires-python = ">=3.10"
+license = {text = "Proprietary - All Rights Reserved"}
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "pytest-cov>=4.0",
+]
+
+[project.scripts]
+hyper-agent = "hyper_agent_core.kernel:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

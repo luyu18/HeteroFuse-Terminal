@@ -1,0 +1,32 @@
+﻿[
+  {
+    "name": "Doubao",
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+    "api_key": "your-doubao-api-key",
+    "model_name": "your-doubao-endpoint-id",
+    "weight": 0.34,
+    "timeout": 30,
+    "builtin": true,
+    "enabled": true
+  },
+  {
+    "name": "Kimi",
+    "base_url": "https://api.moonshot.cn/v1/chat/completions",
+    "api_key": "your-kimi-api-key",
+    "model_name": "moonshot-v1-8k",
+    "weight": 0.33,
+    "timeout": 15,
+    "builtin": true,
+    "enabled": true
+  },
+  {
+    "name": "DeepSeek",
+    "base_url": "https://api.deepseek.com/v1/chat/completions",
+    "api_key": "your-deepseek-api-key",
+    "model_name": "deepseek-chat",
+    "weight": 0.33,
+    "timeout": 15,
+    "builtin": true,
+    "enabled": true
+  }
+]

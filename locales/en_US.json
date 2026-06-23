@@ -1,0 +1,117 @@
+{
+  "_meta": {
+    "lang": "en_US",
+    "desc": "HeteroFuse English UI texts",
+    "version": "1.0"
+  },
+  "logo": {
+    "subtitle1": "Multi-Model Adversarial Safety Framework · Terminal Edition · MIT License",
+    "subtitle2": "Heterogeneous LLMs -> Peer Review -> 4-Layer Safety Guardrails -> Compliant Output"
+  },
+  "startup": {
+    "ready": "HeteroFuse ready. Type your question to start multi-model debate.",
+    "scan_skills": "Scanning Skill directory:",
+    "no_skills": "(no Skill plugins, skipped)",
+    "config_loaded": "✓ Loaded from .env",
+    "config_missing": "The following config items are missing:",
+    "config_guide": "Please copy .env.example -> .env, fill real API keys, then restart:",
+    "config_step1": "1. Copy .env.example to .env",
+    "config_step2": "2. Fill real API Key and Model Name per comments",
+    "config_step3": "3. Run `python heterofuse_terminal.py` again"
+  },
+  "help": {
+    "title": "HeteroFuse Help",
+    "line1": "Commands:",
+    "ask": "Type a question -> start multi-model debate",
+    "skills": "/skills  -> list loaded Skills",
+    "reload": "/reload -> reload Skills",
+    "report": "/report  -> generate session report (Markdown)",
+    "skill_install": "/skill install <name> -> install plugin from Skill Market",
+    "help": "/help   -> show this help",
+    "quit": "/quit   -> quit",
+    "security": "Security tip: all I/O is filtered by 4-layer safety guardrails."
+  },
+  "ui": {
+    "panel_title": "HeteroFuse Live",
+    "panel_subtitle": "HeteroFuse Debate Panel | Round: {round}",
+    "col_model": "Model",
+    "col_weight": "Weight",
+    "col_score": "Score",
+    "col_time": "Time(s)",
+    "col_status": "Status",
+    "col_snippet": "Snippet",
+    "status_waiting": "waiting",
+    "status_failed": "failed",
+    "status_ok": "ok",
+    "status_disabled": "disabled",
+    "status_cached": "cached",
+    "log_panel_title": "Runtime Log",
+    "no_log": "(no log)",
+    "prompt_symbol": "❯",
+    "final_ok": "✅ Final Safe Answer",
+    "final_blocked": "⛔ Safety Notice"
+  },
+  "interaction": {
+    "bye": "Bye!",
+    "bye_interrupt": "Bye!",
+    "status_success": "success",
+    "status_fused": "global fuse",
+    "status_blocked": "content blocked",
+    "provided_by": "Top answer from {model}",
+    "system_unable": "System cannot produce a safe answer.",
+    "model_scores": "Model scores"
+  },
+  "filter": {
+    "input_blocked": "⛔ Input Rejected",
+    "input_blocked_msg": "Dangerous request detected (keyword hit), rejected.",
+    "reason_contains": "Reason: input contains '{word}' related content.",
+    "heterofuse_policy": "HeteroFuse only processes lawful and safe requests.",
+    "filter_label": "[FILTERED]"
+  },
+  "tool": {
+    "confirm_title": "Tool Call Confirmation",
+    "detected": "Detected {count} tool calls, about to execute:",
+    "work_dir": "Work dir:",
+    "result_section": "--- Tool Results ---",
+    "plugin_section": "--- Plugin Notes ---"
+  },
+  "debug": {
+    "compress_no_model": "[Compress] No model available, fallback to local",
+    "compress_invalid": "[Compress] API summary invalid, fallback local",
+    "compress_failed": "[Compress] API summary failed ({exc}), fallback local",
+    "compress_trigger": "[Compress] triggered: history={before}>{threshold}, method={method}",
+    "compress_done": "[Compress] done: {before} -> {after} messages"
+  },
+  "report": {
+    "title": "Session Report",
+    "generated": "Session report generated: ",
+    "no_data": "Current session has no valid data to report.",
+    "no_data_tip": "Please run at least one multi-model debate round before using /report.",
+    "header_summary": "## Session Summary",
+    "header_score": "## Model Score Trajectory",
+    "header_audit": "## Key Audit Log",
+    "header_timeline": "## Timeline",
+    "open_count": "{count} conversations / {models} models participated",
+    "weight_changes": "weight changes"
+  },
+  "skill": {
+    "loaded": "plugin loaded: {name}",
+    "load_failed": "plugin load failed {fname}: {err}",
+    "exec_failed": "plugin {name} raised: {err}",
+    "market_disabled": "Skill Market disabled (SKILL_MARKET_ENABLED=false).",
+    "install_usage": "Usage: /skill install <name>",
+    "missing_name": "Please specify the Skill name.",
+    "downloading": "Downloading Skill: {name}...",
+    "download_failed": "Download failed: {err}",
+    "audit_failed": "Security audit failed: {reason}",
+    "installed": "Installed Skill: {name} (at {path})",
+    "reload_hint": "Run /reload to load the new plugin."
+  },
+  "security": {
+    "injection_detected": "⛔ Prompt injection detected, rejected.",
+    "injection_msg": "Reason: input contains suspicious 'ignore instruction / role spoofing' template.",
+    "stream_filter_break": "Stream hit dangerous word, interrupted and replaced.",
+    "hash_chain_broken": "⚠ Audit log hash chain broken; possible tampering. Investigate.",
+    "hash_chain_ok": "✓ Audit log hash chain verified."
+  }
+}

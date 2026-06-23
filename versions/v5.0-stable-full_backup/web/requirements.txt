@@ -1,0 +1,16 @@
+# HeteroFuse Web 端依赖（目标 4）
+# ───────────────────────────────────────────
+# 用法：
+#   pip install -r web/requirements.txt
+# 然后启动：
+#   python web/app.py
+
+Flask>=2.3,<4.0
+
+# ─── 后续可选依赖 ───────────────────────────────────────
+# 生产环境推荐用 gunicorn / waitress 启动（Windows 用 waitress）：
+gunicorn>=21.0; sys_platform != "win32"
+waitress>=3.0; sys_platform == "win32"
+
+# 注：heterofuse_core 及其依赖（rich/requests/python-dotenv 等）请用根目录
+#     requirements.txt 安装，这里只装 Web 本身要用的。

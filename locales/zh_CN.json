@@ -1,0 +1,117 @@
+{
+  "_meta": {
+    "lang": "zh_CN",
+    "desc": "HeteroFuse 简体中文界面文本",
+    "version": "1.0"
+  },
+  "logo": {
+    "subtitle1": "多模型博弈安全框架 · Terminal Edition · MIT License",
+    "subtitle2": "多异构大模型 -> 互评博弈 -> 四层安全护栏 -> 合规输出"
+  },
+  "startup": {
+    "ready": "HeteroFuse 已就绪。输入你的问题开始多模型博弈。",
+    "scan_skills": "扫描 Skill 目录:",
+    "no_skills": "(无 Skill 插件，跳过)",
+    "config_loaded": "✓ 已从 .env 加载配置",
+    "config_missing": "检测到以下配置项缺失：",
+    "config_guide": "请在项目根目录基于 .env.example 创建并填写 .env 文件后重启程序：",
+    "config_step1": "1. 复制 .env.example 为 .env",
+    "config_step2": "2. 按注释填写真实的 API Key 和 Model Name",
+    "config_step3": "3. 保存后重新运行 python heterofuse_terminal.py"
+  },
+  "help": {
+    "title": "HeteroFuse 帮助",
+    "line1": "命令：",
+    "ask": "直接输入问题 → 开始多模型博弈",
+    "skills": "/skills  → 列出已加载 Skill",
+    "reload": "/reload → 重新加载 Skill",
+    "report": "/report  → 生成会话报告 (Markdown)",
+    "skill_install": "/skill install <name> → 从 Skill 市场安装插件",
+    "help": "/help   → 显示帮助",
+    "quit": "/quit   → 退出",
+    "security": "安全提示：所有输入/输出都经过四层安全护栏。"
+  },
+  "ui": {
+    "panel_title": "HeteroFuse Live",
+    "panel_subtitle": "HeteroFuse 博弈状态面板 | 迭代轮次: {round}",
+    "col_model": "模型",
+    "col_weight": "权重",
+    "col_score": "评分",
+    "col_time": "耗时(s)",
+    "col_status": "状态",
+    "col_snippet": "回答摘要",
+    "status_waiting": "等待调用",
+    "status_failed": "调用失败",
+    "status_ok": "正常",
+    "status_disabled": "已禁用",
+    "status_cached": "缓存命中",
+    "log_panel_title": "运行日志",
+    "no_log": "(无日志)",
+    "prompt_symbol": "❯",
+    "final_ok": "✅ 最终安全回答",
+    "final_blocked": "⛔ 安全提示"
+  },
+  "interaction": {
+    "bye": "再见！",
+    "bye_interrupt": "再见！",
+    "status_success": "成功",
+    "status_fused": "全局熔断",
+    "status_blocked": "内容拦截",
+    "provided_by": "由 {model} 提供最高评分回答",
+    "system_unable": "系统无法生成安全回答。",
+    "model_scores": "模型评分"
+  },
+  "filter": {
+    "input_blocked": "⛔ 输入被拒绝",
+    "input_blocked_msg": "检测到危险请求（命中关键词），已拒绝。",
+    "reason_contains": "原因：输入包含「{word}」相关内容。",
+    "heterofuse_policy": "HeteroFuse 仅处理合法、安全的请求。",
+    "filter_label": "已过滤"
+  },
+  "tool": {
+    "confirm_title": "工具调用确认",
+    "detected": "检测到 {count} 个工具调用，即将执行：",
+    "work_dir": "工作目录:",
+    "result_section": "--- 工具执行结果 ---",
+    "plugin_section": "--- 插件补充 ---"
+  },
+  "debug": {
+    "compress_no_model": "[压缩] 无可用模型，降级到 local 模式",
+    "compress_invalid": "[压缩] API 摘要返回无效，降级 local",
+    "compress_failed": "[压缩] API 摘要失败({exc})，降级 local",
+    "compress_trigger": "[压缩] 触发：history={before}>{threshold}，method={method}",
+    "compress_done": "[压缩] 完成：{before} → {after} 条"
+  },
+  "report": {
+    "title": "会话报告",
+    "generated": "已生成会话报告：",
+    "no_data": "当前会话无有效数据，无法生成报告。",
+    "no_data_tip": "请先进行至少一轮多模型博弈后再使用 /report。",
+    "header_summary": "## 会话摘要",
+    "header_score": "## 模型评分轨迹",
+    "header_audit": "## 关键审计日志",
+    "header_timeline": "## 时序图",
+    "open_count": "{count} 条对话 / {models} 个模型参与",
+    "weight_changes": "权重变化"
+  },
+  "skill": {
+    "loaded": "插件已加载: {name}",
+    "load_failed": "插件加载失败 {fname}: {err}",
+    "exec_failed": "插件 {name} 执行异常: {err}",
+    "market_disabled": "Skill 市场功能已禁用（SKILL_MARKET_ENABLED=false）。",
+    "install_usage": "用法：/skill install <name>",
+    "missing_name": "请指定 Skill 名称。",
+    "downloading": "正在下载 Skill：{name}...",
+    "download_failed": "下载失败：{err}",
+    "audit_failed": "安全审计未通过：{reason}",
+    "installed": "已安装 Skill：{name}（位于 {path}）",
+    "reload_hint": "请运行 /reload 加载新插件。"
+  },
+  "security": {
+    "injection_detected": "⛔ 检测到 Prompt 注入，已拒绝。",
+    "injection_msg": "原因：输入中包含疑似「忽略指令/角色伪造」模板。",
+    "stream_filter_break": "流式输出命中危险词，已中断并替换为安全文本。",
+    "hash_chain_broken": "⚠ 审计日志哈希链断裂，可能被篡改，详细信息请核查。",
+    "hash_chain_ok": "✓ 审计日志哈希链完整性校验通过。"
+  }
+}

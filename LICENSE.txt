@@ -1,0 +1,78 @@
+﻿HeteroFuse 非商业使用许可证 v1.0
+HeteroFuse Non-Commercial License 1.0
+======================================
+
+版权所有 (c) 2025 HeteroFuse 项目作者
+
+本作品不是开源软件，不采用任何开源许可证（包括但不限于 MIT、
+Apache、GPL、BSD 等）。本许可证条款适用于 HeteroFuse 项目
+（"全域异构熔断式多模型博弈迭代架构"）的全部源代码、文档、
+可执行文件及相关资源（以下统称"本作品"）。
+
+
+第一条 — 授权
+
+在遵守本许可证条款的前提下，作者授予您以下权利：
+
+  (a) 下载、复制、使用本作品。
+  (b) 修改、改编本作品，创作衍生作品。
+  (c) 分发本作品或其衍生作品的副本。
+
+上述权利仅适用于非商业目的。个人学习、学术研究、教育机构
+教学和非营利组织内部使用均视为非商业目的。
+
+
+第二条 — 禁止行为
+
+未经作者事先书面许可，您不得：
+
+  (a) 将本作品或其衍生作品用于任何商业目的，包括但不限于：
+      - 出售、出租、许可本作品或其衍生作品；
+      - 将本作品作为商业服务（SaaS、PaaS、API 服务等）的
+        组成部分提供给第三方；
+      - 将本作品集成到商业产品中；
+      - 利用本作品提供付费咨询、培训或其他有偿服务；
+      - 以任何直接或间接方式从本作品中获取经济利益。
+
+  (b) 移除、修改或隐藏本作品中的版权声明、许可证声明或
+      作者署名。
+
+  (c) 将本作品重新授权（再许可）给第三方。
+
+
+第三条 — 署名
+
+在分发本作品或其衍生作品时，必须保留原始版权声明和本许可证
+的完整文本，并以合理方式标明原作者。
+
+
+第四条 — 免责声明
+
+本作品按"原样"提供，不提供任何明示或暗示的担保，包括但不
+限于对适销性、特定用途适用性和非侵权性的担保。在任何情况下，
+作者均不对因使用本作品而产生的任何索赔、损害或其他责任负责。
+
+
+第五条 — 商业许可
+
+如需将本作品用于商业目的，请联系作者获取商业许可授权。
+
+
+第六条 — 条款可分割性
+
+如本许可证的任何条款被认定为无效或不可执行，不影响其余条款
+的效力。
+
+
+──────────────────────────────────────────────
+
+This work is NOT Open Source software. No open-source license
+(including MIT, Apache, GPL, BSD, or any other) applies.
+
+Permission is granted to use, copy, modify, and distribute this
+work for non-commercial purposes only. All commercial use is
+strictly prohibited without prior written permission from the
+author.
+
+Full license text (Chinese) above. For an English translation
+or commercial licensing inquiries, please contact the author.

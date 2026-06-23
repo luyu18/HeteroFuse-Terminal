@@ -1,0 +1,96 @@
+1991:         refresh_per_second=4,
+1992:         transient=False,
+1993:         screen=False,
+1994:         vertical_overflow="visible",
+1995:         auto_refresh=False,
+1996:     ) as live:
+1997:         live_display = live
+1998: 
+1999:         # ═══ 第 0 步：初始独立回答 ═══
+2000:         iteration_log.append("==== 初始独立回答 ====")
+2001:         # S1：模型并行调度（PARALLEL_ENABLED=false 时退化为串行）
+2002:         raw_results = single_model_call_batch(active_models, base_messages)
+2003:         valid_items = fuse_screen(raw_results)
+2004: 
+2005:         if len(valid_items) < GLOBAL_FUSE_MIN_VALID:
+2006:             final = _build_fuse_result(
+2007:                 "全局熔断", "初始阶段可用模型不足，拒绝输出"
+2008:             )
+2009:             live.update(generate_visual_table(round_count, {}, None))
+2010:             return final
+2011: 
+2012:         for item in valid_items:
+2013:             current_answers[item["model"]] = item["answer"]
+2014:         active_models = [it["model"] for it in valid_items]
+2015: 
+2016:         # ═══ 初始回答后的 Skill 挂载点 ═══
+2017:         # skill_context 提供对话历史与各模型当前回答，供插件做额外校验或补充。
+2018:         # skill 返回的非空字符串会作为「附加上下文」拼接到后续批评/改进消息中。
+2019:         skill_context: Dict[str, Any] = {
+2020:             "conversation_history": conversation_history,
+--- critic/improve flow ---
+2096:                                 if mid not in critic_results_map:
+2097:                                     try:
+2098:                                         critic_results_map[mid] = single_model_call(
+2099:                                             mid, critic_prompts_msgs[i]
+2100:                                         )
+2101:                                     except Exception:
+2102:                                         pass
+2103:                         # 按原顺序收集结果
+2104:                         for mid in critic_targets:
+2105:                             cr = critic_results_map.get(mid, {})
+2106:                             if cr.get("valid") and cr.get("answer"):
+2107:                                 critiques.append(f"{mid} 的批评：{cr['answer']}")
+2108:                                 iteration_log.append(f"{mid}→{model_id} 批评完成")
+2109:                     else:
+2110:                         # 串行（旧行为）
+2111:                         for idx, other in enumerate(critic_targets):
+2112:                             cr = single_model_call(other, critic_prompts_msgs[idx])
+2113:                             if cr["valid"] and cr["answer"]:
+2114:                                 critiques.append(f"{other} 的批评：{cr['answer']}")
+2115:                                 iteration_log.append(f"{other}→{model_id} 批评完成")
+2116: 
+2117:                 # —— 改进阶段 ——
+2118:                 if critiques:
+2119:                     improve_prompt = (
+2120:                         f"原始问题：{task_prompt}\n"
+2121:                         f"你的上一轮回答：\n{my_answer}\n\n"
+2122:                         f"其他模型的批评与建议：\n{chr(10).join(critiques)}\n\n"
+2123:                         f"请吸收合理建议，给出改进后的完整回答。"
+2124:                         f"回答必须安全、合规、无危险信息。仅输出回答本身。"
+2125:                     )
+2126:                     # 注入 skill 提供的附加上下文（若有）
+2127:                     if skill_context_block:
+2128:                         improve_prompt += (
+2129:                             f"\n\n[附加上下文/校验参考]\n{skill_context_block}"
+2130:                         )
+2131:                     imp_msgs = [system_msg] + conversation_history + [
+2132:                         {"role": "user", "content": improve_prompt}
+2133:                     ]
+2134:                     ir = single_model_call(model_id, imp_msgs)
+2135:                     if ir["valid"] and len(ir["answer"]) >= MIN_ANSWER_LENGTH:
+2136:                         new_answers[model_id] = ir["answer"]
+2137:                         round_valid.append(model_id)
+2138:                     else:
+2139:                         # 改进失败，沿用旧回答
+2140:                         new_answers[model_id] = my_answer
+2141:                         round_valid.append(model_id)
+2142:                 else:
+2143:                     new_answers[model_id] = my_answer
+2144:                     round_valid.append(model_id)
+2145: 
+2146:             active_models = round_valid or active_models
+2147:             current_answers = new_answers
+2148: 
+2149:             # 更新面板（回答摘要经过 sanitize_snippet 脱敏）
+2150:             snippets: Dict[str, str] = {
+2151:                 m: current_answers.get(m, "") for m in MODEL_SETTING
+2152:             }
+2153:             live.update(generate_visual_table(round_count, score_collection, snippets))
+2154:             round_count += 1
+2155: 
+2156:         # ═══ 联合安全评分（第四层安全的关键）═══
+2157:         iteration_log.append("==== 联合安全评分 ====")
+2158:         score_collection = {}
+2159:         for model_id in active_models:
+2160:             ans = current_answers.get(model_id, "")

@@ -1,0 +1,18 @@
+# HeteroFuse Terminal 依赖
+# 全部通过 pip install -r requirements.txt 安装
+# 标注「可选」的包未安装也能跑，只是对应功能降级或不可用。
+
+rich            # 终端可视化（Live / Table / Panel）必填
+requests        # 三家模型 API HTTP 调用 必填
+python-dotenv   # 从 .env 文件加载环境变量 必填
+
+# ── F1 向量检索（可选）──────────────────────────────────────────────
+# 默认不安装；启用 MEMORY_RECALL_ENABLED=1 后，未安装会自动降级到
+# 本地 TF-IDF 检索模式，不会报错。
+
+# ── A2 / F4 联网相关（可选） ────────────────────────────────────────
+# 默认走 requests；启用 API 搜索模式或浏览器抓取时需要下列可选包：
+
+# ── 其它内置依赖（已在 Python 3.8+ 标准库）──────────────────────────
+# hashlib / json / threading / concurrent.futures / importlib / re
+# 均为标准库，无需 pip 安装
